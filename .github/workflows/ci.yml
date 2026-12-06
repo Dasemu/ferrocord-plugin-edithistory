@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  EDITHISTORY_EXPECT_WASM: "1"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --target wasm32-unknown-unknown --lib -- -D warnings
+      - run: cargo clippy --all-targets -- -D warnings
+      - name: Build the package
+        run: ./build.sh
+      - name: Host tests (unit tests, plus the built module under wasmi)
+        run: cargo test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: dist/*

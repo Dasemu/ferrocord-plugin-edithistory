@@ -1,0 +1,32 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Tag matches the plugin version
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' plugin.toml | head -n1)
+          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} != plugin.toml v$v" >&2; exit 1; }
+      - run: ./build.sh
+      - name: Test the package we are about to publish
+        run: EDITHISTORY_EXPECT_WASM=1 cargo test
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/*.ferroplug dist/*.ferroplug.sha256 \
+            --title "EditHistory ${GITHUB_REF_NAME}" \
+            --notes "See CHANGELOG.md. Install: Plugins > Install from file."

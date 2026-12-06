@@ -1,0 +1,29 @@
+[package]
+name = "ferrocord-plugin-edithistory"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Ferrocord plugin: shows what a message said before it was edited. Never records deletions."
+license = "MIT"
+publish = false
+
+[lib]
+# cdylib is the wasm module; rlib lets the host-side tests link the logic.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ferrocord-plugin-sdk = { git = "https://github.com/FerroApps/Ferrocord", branch = "development" }
+# Derive for the persisted snapshot records (the SDK already depends on serde).
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+# Host test: instantiate the built module under the documented limits (same
+# configuration as Ferrocord itself).
+wasmi = { version = "2.0.2", default-features = false, features = ["std", "validate", "auto-dispatch"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,34 @@
+id = "edithistory"
+name = "EditHistory"
+version = "1.0.0"
+author = "Dasemu"
+description = "Shows what a message said before it was edited. Never records deletions."
+api_version = 1
+permissions = ["read_messages", "decorations", "storage"]
+events = ["message_create", "message_update", "message_delete", "history"]
+
+[[settings]]
+key = "remember"
+type = "bool"
+label = "Remember across restarts"
+description = "Keep the remembered messages in the plugin's private store. Off: memory only, forgotten on exit."
+default = false
+
+[[settings]]
+key = "scope"
+type = "choice"
+label = "Where to track edits"
+description = "Direct messages and group DMs, servers, or both."
+choices = ["everywhere", "servers only", "DMs only"]
+default = "everywhere"
+
+[[settings]]
+key = "ignore_own"
+type = "bool"
+label = "Ignore my own messages"
+description = "Do not remember or decorate messages you wrote."
+default = true
+
+[[commands]]
+name = "edithistory"
+description = "/edithistory clear wipes everything the plugin remembers"
