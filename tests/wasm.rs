@@ -193,6 +193,11 @@ fn instantiates_and_decorates_an_edit_within_the_fuel_budget() {
             id: 10,
             channel_id: 1,
             content: Some("after".into()),
+            old_content: None,
+            author_id: None,
+            author_name: None,
+            guild_id: None,
+            mine: false,
         },
     );
     assert!(used < FUEL / 10, "update used {used} fuel");
@@ -206,6 +211,7 @@ fn instantiates_and_decorates_an_edit_within_the_fuel_budget() {
     .unwrap();
     assert_eq!(dec.message_id, 10);
     assert_eq!(dec.decorations[0].text, "Before: before");
+    assert!(dec.persist, "remember is on: decorations are persisted");
     // remember is on: the shard was written.
     assert!(ops.iter().any(|(o, _)| *o == op::KV_SET));
 }
@@ -276,6 +282,11 @@ fn persisted_data_survives_a_reload() {
             id: 77,
             channel_id: 1,
             content: Some("new".into()),
+            old_content: None,
+            author_id: None,
+            author_name: None,
+            guild_id: None,
+            mine: false,
         },
     );
     let ops = &h.store.data().ops;

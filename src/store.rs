@@ -31,7 +31,7 @@ pub struct Entry {
 }
 
 impl Entry {
-    fn cost(&self) -> usize {
+    pub(crate) fn cost(&self) -> usize {
         OVERHEAD + self.content.len() + self.versions.iter().map(String::len).sum::<usize>()
     }
 }
@@ -161,6 +161,44 @@ impl Store {
         result
     }
 
+    /// An edit event: `new` is the content after the edit and `old` the text
+    /// before it when the host knew it. The host's `old` wins over our copy
+    /// (we may have missed an intermediate edit) and lets a message we never
+    /// saw start its history here. Without `old`, an unknown message is left
+    /// alone ([`Observed::Unknown`]).
+    pub fn observe_edit(
+        &mut self,
+        id: u64,
+        old: Option<&str>,
+        new: &str,
+        dm: bool,
+        mine: bool,
+    ) -> Observed {
+        match (self.map.contains_key(&id), old) {
+            (true, Some(o)) => {
+                self.sync_content(id, o);
+                self.observe(id, new, dm, mine, false)
+            }
+            (true, None) => self.observe(id, new, dm, mine, false),
+            (false, Some(o)) if o != new => {
+                self.observe(id, o, dm, mine, true);
+                self.observe(id, new, dm, mine, false)
+            }
+            (false, _) => Observed::Unknown,
+        }
+    }
+
+    /// Replaces the latest known content without counting an edit.
+    fn sync_content(&mut self, id: u64, content: &str) {
+        if let Some(slot) = self.map.get_mut(&id)
+            && slot.entry.content != content
+        {
+            let before = slot.entry.cost();
+            slot.entry.content = content.to_owned();
+            self.bytes = self.bytes - before + slot.entry.cost();
+        }
+    }
+
     /// Re-inserts a persisted entry as the most recent one.
     pub fn restore(&mut self, id: u64, entry: Entry) {
         self.remove(id);
@@ -231,6 +269,48 @@ mod tests {
 
     fn obs(s: &mut Store, id: u64, c: &str) -> Observed {
         s.observe(id, c, false, false, true)
+    }
+
+    #[test]
+    fn observe_edit_uses_the_hosts_old_content() {
+        let mut s = Store::default();
+        // Never seen, no old content: nothing known.
+        assert_eq!(
+            s.observe_edit(1, None, "b", false, false),
+            Observed::Unknown
+        );
+        assert!(s.is_empty());
+        // Never seen, old content known: history starts here.
+        assert_eq!(
+            s.observe_edit(1, Some("a"), "b", false, false),
+            Observed::Edited
+        );
+        let e = s.get(1).unwrap();
+        assert_eq!(
+            (e.content.as_str(), e.versions.clone(), e.edits),
+            ("b", vec!["a".to_owned()], 1)
+        );
+        // Same text (embed refresh) for an unseen message stores nothing.
+        assert_eq!(
+            s.observe_edit(2, Some("x"), "x", false, false),
+            Observed::Unknown
+        );
+        assert!(s.get(2).is_none());
+        // Our copy missed an edit: the host's old text is the previous version.
+        obs(&mut s, 3, "v0");
+        assert_eq!(
+            s.observe_edit(3, Some("v1"), "v2", false, false),
+            Observed::Edited
+        );
+        assert_eq!(s.get(3).unwrap().versions, ["v1"]);
+        // Fallback to our own copy when old is None.
+        assert_eq!(
+            s.observe_edit(3, None, "v3", false, false),
+            Observed::Edited
+        );
+        assert_eq!(s.get(3).unwrap().versions, ["v1", "v2"]);
+        let bytes: usize = [1, 3].iter().map(|i| s.get(*i).unwrap().cost()).sum();
+        assert_eq!(s.bytes(), bytes);
     }
 
     #[test]
