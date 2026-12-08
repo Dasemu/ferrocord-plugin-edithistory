@@ -14,14 +14,17 @@ use ferrocord_plugin_sdk::prelude::*;
 
 use settings::Settings;
 use store::{Observed, Store};
+use text::Lang;
 
-/// Most decorations cleared by `/edithistory clear` (host calls per hook: 256).
-const CLEAR_DECORATION_BUDGET: usize = 200;
+/// Most decorations re-issued when "Remember across restarts" changes
+/// (host calls per hook: 256).
+const REDECORATE_BUDGET: usize = 200;
 
 #[derive(Default)]
 pub struct EditHistory {
     store: Store,
     settings: Settings,
+    lang: Lang,
     /// Bit per shard that changed since the last flush.
     dirty: u32,
 }
@@ -39,7 +42,29 @@ impl EditHistory {
 
     fn decorate(&self, id: u64) {
         if let Some(e) = self.store.get(id) {
-            let _ = host::decorate(id, text::decorations(e));
+            let d = text::decorations(e, self.lang);
+            // Persisted decorations hold message text on disk, so they follow
+            // the same opt-in as the remembered messages.
+            let _ = if self.settings.remember {
+                host::decorate_persistent(id, d)
+            } else {
+                host::decorate(id, d)
+            };
+        }
+    }
+
+    /// Re-issues the decorations of the edited messages we hold (the
+    /// persistence of the stored copy changed).
+    fn redecorate(&self) {
+        let ids: Vec<u64> = self
+            .store
+            .iter_oldest_first()
+            .filter(|(_, e)| e.edits > 0)
+            .map(|(id, _)| id)
+            .take(REDECORATE_BUDGET)
+            .collect();
+        for id in ids {
+            self.decorate(id);
         }
     }
 
@@ -60,16 +85,32 @@ impl EditHistory {
         }
     }
 
-    fn updated(&mut self, id: u64, content: &str) {
-        let Some((dm, mine)) = self.store.get(id).map(|e| (e.dm, e.mine)) else {
-            return; // never seen: nothing known about its past
+    /// A `message_update` with new text. `old` (the text before the edit),
+    /// `guild_id` and `mine` come from the app's copy of the message, absent
+    /// when it was not loaded; the own cache is the fallback.
+    fn updated(
+        &mut self,
+        id: u64,
+        content: &str,
+        old: Option<&str>,
+        guild_id: Option<u64>,
+        mine: bool,
+    ) {
+        let (dm, mine) = match self.store.get(id) {
+            Some(e) => (e.dm, e.mine),
+            // Only a message the app had loaded carries `old_content`, and
+            // then `guild_id` / `mine` are meaningful.
+            None if old.is_some() => (guild_id.is_none(), mine),
+            None => return, // never seen: nothing known about its past
         };
         if !self.settings.allows(dm, mine) {
-            self.store.remove(id);
-            self.mark(id);
+            if self.store.remove(id) {
+                self.mark(id);
+                let _ = host::decorate(id, Vec::new());
+            }
             return;
         }
-        if self.store.observe(id, content, dm, mine, false) == Observed::Edited {
+        if self.store.observe_edit(id, old, content, dm, mine) == Observed::Edited {
             self.mark(id);
             self.mark_evicted();
             self.decorate(id);
@@ -83,7 +124,13 @@ impl EditHistory {
             self.mark(id);
             if had_edits {
                 let _ = host::decorate(id, Vec::new());
+                return;
             }
+        }
+        // A copy we no longer hold (evicted, or from an earlier run) may still
+        // be persisted by the host: replace it with nothing.
+        if self.settings.remember {
+            let _ = host::decorate(id, Vec::new());
         }
     }
 
@@ -116,26 +163,18 @@ impl EditHistory {
     }
 
     fn clear(&mut self) {
-        let ids: Vec<u64> = self
-            .store
-            .iter_oldest_first()
-            .filter(|(_, e)| e.edits > 0)
-            .map(|(id, _)| id)
-            .take(CLEAR_DECORATION_BUDGET)
-            .collect();
-        for id in ids {
-            let _ = host::decorate(id, Vec::new());
-        }
+        let _ = host::clear_decorations();
         self.store.clear();
         self.dirty = 0;
         Self::wipe_persisted();
-        let _ = host::toast("EditHistory: everything was forgotten");
+        let _ = host::toast(self.lang.cleared());
     }
 }
 
 impl Plugin for EditHistory {
     fn load(&mut self, info: LoadInfo) {
         self.settings = Settings::from_map(&info.settings);
+        self.lang = Lang::parse(&info.locale);
         if self.settings.remember {
             let shards: Vec<Vec<u8>> = (0..persist::SHARDS)
                 .filter_map(|s| host::kv_get(&persist::key(s)).ok().flatten())
@@ -159,8 +198,11 @@ impl Plugin for EditHistory {
             Event::MessageUpdate {
                 id,
                 content: Some(c),
+                old_content,
+                guild_id,
+                mine,
                 ..
-            } => self.updated(id, &c),
+            } => self.updated(id, &c, old_content.as_deref(), guild_id, mine),
             Event::MessageDelete { id, .. } => self.deleted(id),
             _ => {}
         }
@@ -176,12 +218,25 @@ impl Plugin for EditHistory {
             } else {
                 Self::wipe_persisted();
                 self.dirty = 0;
+                // Drops the persisted decorations (and the shown ones).
+                let _ = host::clear_decorations();
             }
+            self.redecorate();
         }
         if self.settings.scope != was.scope || self.settings.ignore_own != was.ignore_own {
             let s = self.settings;
+            let had_edits: Vec<u64> = self
+                .store
+                .iter_oldest_first()
+                .filter(|(_, e)| e.edits > 0 && !s.allows(e.dm, e.mine))
+                .map(|(id, _)| id)
+                .take(REDECORATE_BUDGET)
+                .collect();
             for id in self.store.retain(|e| s.allows(e.dm, e.mine)) {
                 self.mark(id);
+            }
+            for id in had_edits {
+                let _ = host::decorate(id, Vec::new());
             }
         }
         self.flush();
@@ -194,7 +249,7 @@ impl Plugin for EditHistory {
         match input.args.trim() {
             "clear" => self.clear(),
             _ => {
-                let _ = host::toast("Usage: /edithistory clear");
+                let _ = host::toast(self.lang.usage());
             }
         }
     }
@@ -238,6 +293,24 @@ mod tests {
             id,
             channel_id: 5,
             content: Some(c.into()),
+            old_content: None,
+            author_id: None,
+            author_name: None,
+            guild_id: None,
+            mine: false,
+        });
+    }
+
+    fn update_with_old(p: &mut EditHistory, id: u64, old: Option<&str>, c: &str, mine: bool) {
+        p.on_event(Event::MessageUpdate {
+            id,
+            channel_id: 5,
+            content: Some(c.into()),
+            old_content: old.map(Into::into),
+            author_id: Some(7),
+            author_name: Some("a".into()),
+            guild_id: Some(9),
+            mine,
         });
     }
 
@@ -404,5 +477,93 @@ mod tests {
             persist::SHARDS as usize
         );
         assert!(!p.settings.remember);
+    }
+
+    #[test]
+    fn old_content_captures_edits_of_unseen_messages() {
+        take_calls();
+        let mut p = plugin(false);
+        update_with_old(&mut p, 40, Some("was"), "is", false);
+        let d = decorations(&take_calls());
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].decorations[0].text, "Before: was");
+        assert_eq!(p.store.get(40).unwrap().versions, ["was"]);
+        // Without old_content an unseen message is still ignored.
+        update_with_old(&mut p, 41, None, "x", false);
+        assert!(p.store.get(41).is_none());
+        // Own edits follow the "ignore my own messages" setting (default on)...
+        update_with_old(&mut p, 42, Some("a"), "b", true);
+        assert!(p.store.get(42).is_none());
+        assert!(decorations(&take_calls()).is_empty());
+        // ...and are captured when it is off.
+        p.setting_changed("ignore_own".into(), SettingValue::Bool(false));
+        update_with_old(&mut p, 42, Some("a"), "b", true);
+        assert_eq!(p.store.get(42).unwrap().versions, ["a"]);
+    }
+
+    #[test]
+    fn decorations_persist_only_with_remember() {
+        take_calls();
+        let mut p = plugin(false);
+        create(&mut p, msg(1, "a", None, false));
+        update(&mut p, 1, "b");
+        assert!(!decorations(&take_calls())[0].persist);
+        // Turning remember on persists what is shown.
+        p.setting_changed("remember".into(), SettingValue::Bool(true));
+        let d = decorations(&take_calls());
+        assert_eq!(d.len(), 1);
+        assert!(d[0].persist);
+        update(&mut p, 1, "c");
+        assert!(decorations(&take_calls())[0].persist);
+        // Turning it off clears the persisted copy and shows them memory-only.
+        p.setting_changed("remember".into(), SettingValue::Bool(false));
+        let calls = take_calls();
+        assert!(calls.iter().any(|(o, _)| *o == op::CLEAR_DECORATIONS));
+        let d = decorations(&calls);
+        assert_eq!(d.len(), 1);
+        assert!(!d[0].persist);
+    }
+
+    #[test]
+    fn clear_command_clears_decorations_and_speaks_spanish() {
+        take_calls();
+        let mut p = plugin(true);
+        p.load(LoadInfo {
+            api_version: 1,
+            plugin_id: "edithistory".into(),
+            settings: Default::default(),
+            locale: "es".into(),
+            self_user_id: None,
+        });
+        create(&mut p, msg(1, "a", None, false));
+        update(&mut p, 1, "b");
+        let d = decorations(&take_calls());
+        assert_eq!(d[0].decorations[0].text, "Antes: a");
+        p.settings.remember = true;
+        p.command(CommandInput {
+            name: "edithistory".into(),
+            args: "clear".into(),
+            channel_id: 5,
+            guild_id: None,
+        });
+        assert!(
+            take_calls()
+                .iter()
+                .any(|(o, _)| *o == op::CLEAR_DECORATIONS)
+        );
+    }
+
+    #[test]
+    fn delete_of_an_evicted_message_replaces_a_persisted_copy() {
+        take_calls();
+        let mut p = plugin(true);
+        p.on_event(Event::MessageDelete {
+            id: 77,
+            channel_id: 5,
+        });
+        let d = decorations(&take_calls());
+        assert_eq!(d.len(), 1);
+        assert!(d[0].decorations.is_empty());
+        assert!(!d[0].persist);
     }
 }
