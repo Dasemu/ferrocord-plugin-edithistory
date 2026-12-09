@@ -10,4 +10,5 @@
 - Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `chore:`).
 - The privacy stance is not negotiable: no recording of deletions, nothing
   persisted unless the user opted in, no new permissions without a reason in the README.
-- `plugin.toml` and `Cargo.toml` versions must match; the release tag is `v<version>`.
+- Branch from `development` as `feat/*` or `fix/*` and open the PR against `development`.
+  The version is bumped automatically (see the Git workflow section in `CLAUDE.md`), never by hand.
