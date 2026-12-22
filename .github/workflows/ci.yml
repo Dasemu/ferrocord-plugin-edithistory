@@ -21,6 +21,10 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      - name: Stamp the Cargo.toml version into plugin.toml
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          sed -i "0,/^version = \".*\"/s//version = \"$v\"/" plugin.toml
       - run: cargo fmt --check
       - run: cargo clippy --target wasm32-unknown-unknown --lib -- -D warnings
       - run: cargo clippy --all-targets -- -D warnings
