@@ -5,12 +5,9 @@ set -eu
 cd "$(dirname "$0")"
 
 id=$(sed -n 's/^id = "\(.*\)"/\1/p' plugin.toml | head -n1)
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' plugin.toml | head -n1)
-crate_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-if [ "$version" != "$crate_version" ]; then
-    echo "plugin.toml ($version) and Cargo.toml ($crate_version) versions differ" >&2
-    exit 1
-fi
+# Cargo.toml holds the version (version.yml bumps only that file); the packaged
+# plugin.toml gets it stamped in below.
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
 
 cargo build --release --target wasm32-unknown-unknown
 target_dir=${CARGO_TARGET_DIR:-target}
@@ -18,7 +15,7 @@ wasm="$target_dir/wasm32-unknown-unknown/release/ferrocord_plugin_edithistory.wa
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-cp plugin.toml "$stage/plugin.toml"
+sed "s/^version = \".*\"/version = \"$version\"/" plugin.toml >"$stage/plugin.toml"
 cp "$wasm" "$stage/plugin.wasm"
 cp README.md "$stage/README.md"
 
